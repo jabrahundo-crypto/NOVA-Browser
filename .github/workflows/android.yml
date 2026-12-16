@@ -38,7 +38,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-Browser-0.3.0-debug
+          name: NOVA-Browser-0.4.0-debug
           path: nova-browser/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -47,13 +47,13 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.0
+          tag_name: v0.4.0
           target_commitish: main
-          name: NOVA Browser 0.3.0 Preview
+          name: NOVA Browser 0.4.0 Preview
           prerelease: true
           generate_release_notes: true
           body: |
-            Android preview with website video detection and improved MX Player handoff. The browser passes available User-Agent, Referer, Origin, and Cookie request headers to MX Player, and uses MX Player's documented activity targets and stream MIME types.
+            Android preview with website video detection and improved MX Player launch handling. NOVA tries MX Player's documented playback activities and package-based VIEW intents, then falls back to opening the installed MX Player app or offering another player. Available User-Agent, Referer, Origin, and Cookie headers are passed with supported direct video links.
 
             This is a debug-signed test APK, not a production Play Store release. DRM-protected, blob/MSE, encrypted, or site-specific streams may still require playback in the website's own player.
           files: nova-browser/app/build/outputs/apk/debug/app-debug.apk
