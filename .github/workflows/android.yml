@@ -1,4 +1,4 @@
-name: Build NOVA Browser APK
+name: Build and release NOVA Browser APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -46,3 +46,20 @@ jobs:
           path: nova-browser/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub preview release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          target_commitish: main
+          name: NOVA Browser 0.1.0 Preview
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Initial Android development preview of NOVA Browser.
+
+            This is a debug-signed test APK, not a production Play Store release. Private tabs do not yet isolate cookies, the built-in shields use a small blocklist, and some DRM/blob-based video streams must use the website player.
+          files: nova-browser/app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
