@@ -31,20 +31,6 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Restore Android project
-        run: |
-          cat source-archive.b64.part1 source-archive.b64.part2 source-archive.b64.part3 | base64 --decode > source.tar.xz
-          tar -xJf source.tar.xz
-
-      - name: Publish unpacked Android source to repository
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add nova-browser
-          if ! git diff --cached --quiet; then
-            git commit -m "Add unpacked Android project source [skip ci]"
-            git push origin HEAD:main
-          fi
 
       - name: Build debug APK
         run: gradle -p nova-browser :app:assembleDebug --stacktrace
@@ -52,7 +38,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-Browser-0.1.0-debug
+          name: NOVA-Browser-0.2.0-debug
           path: nova-browser/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -61,15 +47,15 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
+          tag_name: v0.2.0
           target_commitish: main
-          name: NOVA Browser 0.1.0 Preview
+          name: NOVA Browser 0.2.0 Preview
           prerelease: true
           generate_release_notes: true
           body: |
-            Initial Android development preview of NOVA Browser.
+            Android preview with website video detection and an Open in MX Player handoff for direct video URLs. The in-page action can detect direct HTTP(S) video sources exposed by HTML video elements.
 
-            This is a debug-signed test APK, not a production Play Store release. Private tabs do not yet isolate cookies, the built-in shields use a small blocklist, and some DRM/blob-based video streams must use the website player.
+            This is a debug-signed test APK, not a production Play Store release. Some DRM-protected, blob/MSE, or cookie-authenticated streams cannot be handed to external players and may need to stay in the website player.
           files: nova-browser/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
