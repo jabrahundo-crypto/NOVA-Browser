@@ -1,7 +1,6 @@
 package com.novabrowser.android
 
 import android.app.DownloadManager
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -24,7 +23,6 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.JavascriptInterface
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -54,24 +52,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeView: View
     private var fullScreenView: View? = null
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
-    private var videoActionButton: TextView? = null
-    private var detectedVideo: Triple<String, String, String>? = null
 
     private val videoPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) openPlayer(uri.toString(), "Local video")
-    }
-
-    private inner class VideoBridge(private val sourceWebView: WebView) {
-        @JavascriptInterface
-        fun onVideoFound(url: String?, title: String?, mimeType: String?) {
-            val candidate = url?.trim().orEmpty()
-            val mime = mimeType?.trim().orEmpty()
-            if (!isExternalVideoUrl(candidate, mime)) return
-            runOnUiThread {
-                if (isFinishing || currentTab()?.webView !== sourceWebView) return@runOnUiThread
-                showVideoAction(candidate, title?.takeIf { it.isNotBlank() } ?: "Video", mime)
-            }
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -297,12 +280,11 @@ class MainActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
-        web.addJavascriptInterface(VideoBridge(web), "NovaVideoBridge")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
                 if (isDirectVideo(url)) {
-                    showVideoOptions(url, request.url.lastPathSegment ?: "Video", guessVideoMime(url))
+                    openPlayer(url, request.url.lastPathSegment ?: "Video")
                     return true
                 }
                 return false
@@ -319,7 +301,6 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 progressBar.visibility = View.VISIBLE
-                if (currentTab()?.webView === view) hideVideoAction()
                 if (currentTab()?.webView === view) {
                     addressField.setText(url.orEmpty())
                     if (contentFrame.childCount == 0 || contentFrame.getChildAt(0) !== view) {
@@ -336,10 +317,7 @@ class MainActivity : AppCompatActivity() {
                 tab.url = url.orEmpty()
                 tab.title = view.title?.takeIf { it.isNotBlank() } ?: tab.url
                 if (!tab.isPrivate && tab.url.startsWith("http")) saveHistory(tab.title, tab.url)
-                if (currentTab()?.webView === view) {
-                    addressField.setText(tab.url)
-                    injectVideoDetector(view)
-                }
+                if (currentTab()?.webView === view) addressField.setText(tab.url)
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -395,7 +373,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun setCurrentTab() {
         if (tabs.isEmpty()) return
-        hideVideoAction()
         currentIndex = currentIndex.coerceIn(0, tabs.lastIndex)
         val tab = tabs[currentIndex]
         (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
@@ -426,7 +403,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadUrl(url: String) {
         val tab = currentTab() ?: return
-        hideVideoAction()
         contentFrame.removeAllViews()
         (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
         contentFrame.addView(tab.webView, FrameLayout.LayoutParams(-1, -1))
@@ -435,7 +411,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         val tab = currentTab() ?: return
-        hideVideoAction()
         tab.webView.stopLoading()
         tab.webView.loadUrl("about:blank")
         tab.url = ""
@@ -497,7 +472,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeCurrentTab() {
         if (tabs.isEmpty()) return
-        hideVideoAction()
         val removed = tabs.removeAt(currentIndex)
         if (removed.isPrivate) {
             removed.webView.clearHistory()
@@ -648,146 +622,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun openPlayer(uri: String, title: String) {
         startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_URI, uri).putExtra(PlayerActivity.EXTRA_TITLE, title))
-    }
-
-    private fun showVideoAction(url: String, title: String, mimeType: String) {
-        val existing = detectedVideo
-        if (existing?.first == url && videoActionButton?.parent === contentFrame) return
-        hideVideoAction()
-        detectedVideo = Triple(url, title, mimeType)
-        val button = TextView(this).apply {
-            text = "▶  Open in MX Player"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(color("#0B0E13"))
-            background = rounded("#65E6C2", 22)
-            setPadding(dp(18), dp(12), dp(18), dp(12))
-            elevation = dp(8).toFloat()
-            setOnClickListener { showVideoOptions(url, title, mimeType) }
-        }
-        val params = FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(0, 0, dp(16), dp(16))
-        }
-        contentFrame.addView(button, params)
-        videoActionButton = button
-    }
-
-    private fun hideVideoAction() {
-        videoActionButton?.let { button ->
-            (button.parent as? ViewGroup)?.removeView(button)
-        }
-        videoActionButton = null
-        detectedVideo = null
-    }
-
-    private fun showVideoOptions(url: String, title: String, mimeType: String) {
-        if (!isExternalVideoUrl(url, mimeType)) {
-            toast("This video link cannot be opened in an external player")
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Video detected")
-            .setMessage(title)
-            .setItems(arrayOf("Open in MX Player", "Play in NOVA Player", "Choose another player")) { _, which ->
-                when (which) {
-                    0 -> openInMxPlayer(url, title, mimeType)
-                    1 -> openPlayer(url, title)
-                    2 -> openWithChooser(url, title, mimeType)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun openInMxPlayer(url: String, title: String, mimeType: String) {
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse(url), mimeType.ifBlank { guessVideoMime(url) })
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val mxPackages = listOf("com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro")
-        for (packageName in mxPackages) {
-            try {
-                startActivity(Intent(intent).setPackage(packageName))
-                return
-            } catch (_: ActivityNotFoundException) {
-                // Try the other MX Player edition, then show the Android app chooser.
-            }
-        }
-        openWithChooser(url, title, mimeType)
-    }
-
-    private fun openWithChooser(url: String, title: String, mimeType: String) {
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse(url), mimeType.ifBlank { guessVideoMime(url) })
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            startActivity(Intent.createChooser(intent, "Open video with"))
-        } catch (_: ActivityNotFoundException) {
-            toast("No compatible external player found. Opening in NOVA Player.")
-            openPlayer(url, title)
-        }
-    }
-
-    private fun injectVideoDetector(web: WebView) {
-        val script = """
-            (function() {
-              if (window.__novaVideoDetectorInstalled) return;
-              window.__novaVideoDetectorInstalled = true;
-              function report(video) {
-                try {
-                  var source = video.currentSrc || video.src || "";
-                  var sourceNode = video.querySelector("source[src]");
-                  if (!source && sourceNode) source = sourceNode.src || sourceNode.getAttribute("src") || "";
-                  if (!/^https?:\\/\\//i.test(source)) return;
-                  var type = video.getAttribute("type") || (sourceNode && sourceNode.type) || "video/*";
-                  if (window.NovaVideoBridge && typeof window.NovaVideoBridge.onVideoFound === "function") {
-                    window.NovaVideoBridge.onVideoFound(source, document.title || "Video", type);
-                  }
-                } catch (error) { }
-              }
-              function scan() {
-                document.querySelectorAll("video").forEach(function(video) {
-                  report(video);
-                  if (!video.__novaListeners) {
-                    video.__novaListeners = true;
-                    ["play", "loadedmetadata", "canplay"].forEach(function(name) {
-                      video.addEventListener(name, function() { report(video); }, { passive: true });
-                    });
-                  }
-                });
-              }
-              if (document.documentElement) {
-                new MutationObserver(scan).observe(document.documentElement, {
-                  childList: true, subtree: true, attributes: true, attributeFilter: ["src"]
-                });
-              }
-              document.addEventListener("play", function(event) {
-                if (event.target && event.target.tagName === "VIDEO") report(event.target);
-              }, true);
-              scan();
-            })();
-        """.trimIndent()
-        web.evaluateJavascript(script, null)
-    }
-
-    private fun isExternalVideoUrl(url: String, mimeType: String): Boolean {
-        if (url.isBlank() || url.length > 4096) return false
-        val uri = try { Uri.parse(url) } catch (_: Exception) { return false }
-        if (uri.scheme != "http" && uri.scheme != "https") return false
-        val mime = mimeType.lowercase()
-        return isDirectVideo(url) || mime.startsWith("video/") || mime.contains("mpegurl") || mime.contains("dash+xml")
-    }
-
-    private fun guessVideoMime(url: String): String {
-        val path = Uri.parse(url).path?.lowercase().orEmpty()
-        return when {
-            path.endsWith(".m3u8") -> "application/vnd.apple.mpegurl"
-            path.endsWith(".mpd") -> "application/dash+xml"
-            path.endsWith(".webm") -> "video/webm"
-            path.endsWith(".mkv") -> "video/x-matroska"
-            path.endsWith(".mov") -> "video/quicktime"
-            else -> "video/mp4"
-        }
     }
 
     private fun isDirectVideo(url: String): Boolean {
