@@ -38,7 +38,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NOVA-Browser-0.5.0-debug
+          name: NOVA-Browser-0.6.0-debug
           path: nova-browser/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -47,15 +47,17 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.5.0
+          tag_name: v0.6.0
           target_commitish: main
-          name: NOVA Browser 0.5.0 Preview
+          name: NOVA Browser 0.6.0 Preview
           prerelease: true
           generate_release_notes: true
           body: |
-            Android preview with website video detection and a corrected player-selection dialog. The dialog now visibly lists Open in MX Player, Play in NOVA Player, and Choose another player. Supported direct video links are handed off with available User-Agent, Referer, Origin, and Cookie headers.
+            Android preview with expanded website media detection. NOVA observes direct media requests and HLS/DASH manifest URLs, forwards available User-Agent, Referer, Origin, Cookie, and authorization headers, and configures the built-in NOVA Player for HLS/DASH playback.
 
-            This is a debug-signed test APK, not a production Play Store release. DRM-protected, blob/MSE, encrypted, or site-specific streams may still require playback in the website's own player.
+            MX Player is launched through its documented playback Activity and receives the detected media URL, MIME type, and supported HTTP headers. Browser-only blob streams, DRM-protected content, and site-specific encrypted streams may still require playback in the website's own player.
+
+            This is a debug-signed test APK, not a production Play Store release.
           files: nova-browser/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
