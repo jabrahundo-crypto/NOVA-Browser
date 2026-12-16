@@ -19,8 +19,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlin.math.abs
 
@@ -44,6 +48,14 @@ class PlayerActivity : AppCompatActivity() {
         if (uri.isNullOrBlank()) {
             finish()
             return
+        }
+        val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE).orEmpty()
+        val headerPairs = intent.getStringArrayListExtra(EXTRA_HEADERS).orEmpty()
+        val requestHeaders = LinkedHashMap<String, String>()
+        var headerIndex = 0
+        while (headerIndex + 1 < headerPairs.size) {
+            requestHeaders[headerPairs[headerIndex]] = headerPairs[headerIndex + 1]
+            headerIndex += 2
         }
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -82,12 +94,34 @@ class PlayerActivity : AppCompatActivity() {
             insets
         }
 
-        player = ExoPlayer.Builder(this).build().also { exo ->
-            playerView.player = exo
-            exo.setMediaItem(MediaItem.fromUri(uri))
-            exo.prepare()
-            exo.playWhenReady = true
-        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(requestHeaders)
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+            .also { exo ->
+                playerView.player = exo
+                val itemBuilder = MediaItem.Builder().setUri(uri)
+                if (mimeType.isNotBlank() && mimeType != "video/*") {
+                    itemBuilder.setMimeType(mimeType)
+                }
+                exo.setMediaItem(itemBuilder.build())
+                exo.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        Toast.makeText(
+                            this@PlayerActivity,
+                            "Cannot play this stream. It may require website access or use an unsupported format.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                })
+                exo.prepare()
+                exo.playWhenReady = true
+            }
         supportActionBar?.hide()
         attachGestures()
     }
@@ -176,5 +210,7 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_URI = "nova.video.uri"
         const val EXTRA_TITLE = "nova.video.title"
+        const val EXTRA_MIME_TYPE = "nova.video.mime"
+        const val EXTRA_HEADERS = "nova.video.headers"
     }
 }
