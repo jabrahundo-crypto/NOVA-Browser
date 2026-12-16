@@ -709,18 +709,47 @@ class MainActivity : AppCompatActivity() {
             toast("This video link cannot be opened in an external player")
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Video detected")
-            .setMessage(video.title)
-            .setItems(arrayOf("Open in MX Player", "Play in NOVA Player", "Choose another player")) { _, which ->
-                when (which) {
-                    0 -> openInMxPlayer(video)
-                    1 -> openPlayer(video.url, video.title)
-                    2 -> openWithChooser(video)
+
+        val optionsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(4))
+        }
+        optionsPanel.addView(TextView(this).apply {
+            text = video.title
+            textSize = 14f
+            setTextColor(color("#D9DEE7"))
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        var dialog: AlertDialog? = null
+        fun addOption(label: String, action: () -> Unit) {
+            val option = TextView(this).apply {
+                text = label
+                textSize = 15f
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(color("#65E6C2"))
+                background = rounded("#1A202B", 12)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setOnClickListener {
+                    dialog?.dismiss()
+                    action()
                 }
             }
+            optionsPanel.addView(option, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                bottomMargin = dp(8)
+            })
+        }
+
+        addOption("▶  Open in MX Player") { openInMxPlayer(video) }
+        addOption("▶  Play in NOVA Player") { openPlayer(video.url, video.title) }
+        addOption("Choose another player") { openWithChooser(video) }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Video detected")
+            .setView(optionsPanel)
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        dialog?.show()
     }
 
     private fun buildExternalPlayerIntent(video: DetectedVideo): Intent {
