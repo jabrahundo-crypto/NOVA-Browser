@@ -759,28 +759,62 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openInMxPlayer(video: DetectedVideo) {
-        val baseIntent = buildExternalPlayerIntent(video)
-        val mxActivities = listOf(
+        val mxApps = listOf(
             "com.mxtech.videoplayer.ad" to "com.mxtech.videoplayer.ad.ActivityScreen",
             "com.mxtech.videoplayer.pro" to "com.mxtech.videoplayer.ActivityScreen"
         )
-        for ((packageName, activityName) in mxActivities) {
+        var lastError: Exception? = null
+
+        // MX Player's documented HTTP/HTTPS playback entry point is ActivityScreen.
+        for ((packageName, activityName) in mxApps) {
             try {
-                startActivity(Intent(baseIntent).setClassName(packageName, activityName))
+                val intent = buildExternalPlayerIntent(video).apply {
+                    setClassName(packageName, activityName)
+                }
+                startActivity(intent)
                 return
-            } catch (_: ActivityNotFoundException) {
-                // Fall through to the package-level intent for MX Player variants with a changed activity name.
+            } catch (error: Exception) {
+                lastError = error
+            }
+
+            // Some MX Player builds expose the VIEW intent through the package instead.
+            try {
+                val intent = buildExternalPlayerIntent(video).apply {
+                    setPackage(packageName)
+                }
+                startActivity(intent)
+                return
+            } catch (error: Exception) {
+                lastError = error
             }
         }
-        for ((packageName, _) in mxActivities) {
+
+        // If the playback activity cannot accept this stream, at least open the installed MX Player app.
+        for ((packageName, _) in mxApps) {
             try {
-                startActivity(Intent(baseIntent).setPackage(packageName))
-                return
-            } catch (_: ActivityNotFoundException) {
-                // Try the next MX Player edition.
+                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                if (launchIntent != null) {
+                    startActivity(launchIntent)
+                    toast("MX Player opened. This website's video link may not support external playback.")
+                    return
+                }
+            } catch (error: Exception) {
+                lastError = error
             }
         }
-        openWithChooser(video)
+
+        AlertDialog.Builder(this)
+            .setTitle("MX Player could not be opened")
+            .setMessage(
+                if (lastError != null) {
+                    "NOVA Browser could not start MX Player. Please check that MX Player is installed and try again."
+                } else {
+                    "MX Player was not found on this device. You can choose another installed video player."
+                }
+            )
+            .setPositiveButton("Choose another player") { _, _ -> openWithChooser(video) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun openWithChooser(video: DetectedVideo) {
