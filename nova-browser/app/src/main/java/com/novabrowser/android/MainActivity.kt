@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
         val title: String,
         val mimeType: String,
         val referer: String,
-        val userAgent: String
+        val headers: Map<String, String>
     )
 
     private val videoPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -77,12 +77,21 @@ class MainActivity : AppCompatActivity() {
             if (!isExternalVideoUrl(candidate, mime)) return
             runOnUiThread {
                 if (isFinishing || currentTab()?.webView !== sourceWebView) return@runOnUiThread
-                showVideoAction(
+                val pageUrl = sourceWebView.url.orEmpty()
+                val headers = buildVideoHeaders(
                     candidate,
-                    title?.takeIf { it.isNotBlank() } ?: "Video",
-                    mime,
-                    sourceWebView.url.orEmpty(),
-                    sourceWebView.settings.userAgentString.orEmpty()
+                    pageUrl,
+                    sourceWebView.settings.userAgentString.orEmpty(),
+                    emptyMap()
+                )
+                showVideoAction(
+                    DetectedVideo(
+                        candidate,
+                        title?.takeIf { it.isNotBlank() } ?: "Video",
+                        mime,
+                        pageUrl,
+                        headers
+                    )
                 )
             }
         }
@@ -315,22 +324,46 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
-                if (isDirectVideo(url)) {
-                    showVideoOptions(
-                        DetectedVideo(
-                            url,
-                            request.url.lastPathSegment ?: "Video",
-                            guessVideoMime(url),
-                            view.url.orEmpty(),
-                            view.settings.userAgentString.orEmpty()
-                        )
+                val mime = detectMediaMime(url, request.requestHeaders) ?: guessVideoMime(url)
+                if (isExternalVideoUrl(url, mime)) {
+                    val video = createDetectedVideo(
+                        view,
+                        url,
+                        request.url.lastPathSegment ?: view.title ?: "Video",
+                        mime,
+                        request.requestHeaders
                     )
+                    showVideoOptions(video)
                     return true
                 }
                 return false
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // Observe real media network requests (including HLS/DASH manifests). This catches
+                // streams whose <video> element only exposes a blob: URL to JavaScript.
+                val url = request.url.toString()
+                val requestHeaders = HashMap(request.requestHeaders)
+                val mediaMime = detectMediaMime(url, requestHeaders)
+                if (!request.isForMainFrame &&
+                    request.method.equals("GET", ignoreCase = true) &&
+                    mediaMime != null
+                ) {
+                    runOnUiThread {
+                        if (!isFinishing && currentTab()?.webView === view) {
+                            val pageTitle = view.title?.takeIf { it.isNotBlank() } ?: "Video"
+                            val video = createDetectedVideo(
+                                view,
+                                url,
+                                pageTitle,
+                                mediaMime,
+                                requestHeaders
+                            )
+                            showVideoAction(video)
+                        }
+                    }
+                }
+
                 if (!prefs.getBoolean("shields", true)) return null
                 val host = request.url.host?.lowercase().orEmpty()
                 if (host.isNotBlank() && BLOCKED_HOSTS.any { host == it || host.endsWith(".$it") }) {
@@ -669,14 +702,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openPlayer(uri: String, title: String) {
-        startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_URI, uri).putExtra(PlayerActivity.EXTRA_TITLE, title))
+        startActivity(Intent(this, PlayerActivity::class.java)
+            .putExtra(PlayerActivity.EXTRA_URI, uri)
+            .putExtra(PlayerActivity.EXTRA_TITLE, title))
     }
 
-    private fun showVideoAction(url: String, title: String, mimeType: String, referer: String, userAgent: String) {
+    private fun openPlayer(video: DetectedVideo) {
+        val headerPairs = ArrayList<String>()
+        video.headers.forEach { (name, value) ->
+            headerPairs.add(name)
+            headerPairs.add(value)
+        }
+        startActivity(Intent(this, PlayerActivity::class.java)
+            .putExtra(PlayerActivity.EXTRA_URI, video.url)
+            .putExtra(PlayerActivity.EXTRA_TITLE, video.title)
+            .putExtra(PlayerActivity.EXTRA_MIME_TYPE, video.mimeType)
+            .putStringArrayListExtra(PlayerActivity.EXTRA_HEADERS, headerPairs))
+    }
+
+    private fun showVideoAction(video: DetectedVideo) {
         val existing = detectedVideo
-        if (existing?.url == url && videoActionButton?.parent === contentFrame) return
+        if (existing?.url == video.url && videoActionButton?.parent === contentFrame) return
         hideVideoAction()
-        val video = DetectedVideo(url, title, mimeType, referer, userAgent)
         detectedVideo = video
         val button = TextView(this).apply {
             text = "▶  Open in MX Player"
@@ -741,7 +788,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         addOption("▶  Open in MX Player") { openInMxPlayer(video) }
-        addOption("▶  Play in NOVA Player") { openPlayer(video.url, video.title) }
+        addOption("▶  Play in NOVA Player") { openPlayer(video) }
         addOption("Choose another player") { openWithChooser(video) }
 
         dialog = AlertDialog.Builder(this)
@@ -753,37 +800,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildExternalPlayerIntent(video: DetectedVideo): Intent {
-        val mime = video.mimeType.takeIf { it.isNotBlank() && it != "video/*" } ?: guessVideoMime(video.url)
+        val mime = video.mimeType.takeIf { it.isNotBlank() } ?: guessVideoMime(video.url)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(Uri.parse(video.url), mime)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra("title", video.title)
             .putExtra("return_result", true)
+            .putExtra("secure_uri", true)
 
-        // MX Player expects HTTP headers as alternating name/value strings.
-        val headers = mutableListOf<String>()
-        if (video.userAgent.isNotBlank()) {
-            headers += "User-Agent"
-            headers += video.userAgent
-        }
-        if (video.referer.startsWith("http://") || video.referer.startsWith("https://")) {
-            headers += "Referer"
-            headers += video.referer
-            val pageUri = Uri.parse(video.referer)
-            val origin = "${pageUri.scheme}://${pageUri.authority}"
-            if (pageUri.authority != null) {
-                headers += "Origin"
-                headers += origin
+        // MX Player's documented contract expects alternating header-name/header-value strings.
+        val headerPairs = ArrayList<String>()
+        video.headers.forEach { (name, value) ->
+            if (name.isNotBlank() && value.isNotBlank()) {
+                headerPairs.add(name)
+                headerPairs.add(value)
             }
         }
-        val cookie = try { CookieManager.getInstance().getCookie(video.url) } catch (_: Exception) { null }
-        if (!cookie.isNullOrBlank()) {
-            headers += "Cookie"
-            headers += cookie
-        }
-        headers += "Accept"
-        headers += "*/*"
-        if (headers.isNotEmpty()) intent.putExtra("headers", headers.toTypedArray())
+        if (headerPairs.isNotEmpty()) intent.putExtra("headers", headerPairs.toTypedArray())
         return intent
     }
 
@@ -794,21 +827,14 @@ class MainActivity : AppCompatActivity() {
         )
         var lastError: Exception? = null
 
-        // MX Player's documented HTTP/HTTPS playback entry point is ActivityScreen.
+        // MX Player requires its playback Activity for HTTP(S) streams.
         for ((packageName, activityName) in mxApps) {
             try {
+                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                if (launchIntent == null) continue
+
                 val intent = buildExternalPlayerIntent(video).apply {
                     setClassName(packageName, activityName)
-                }
-                startActivity(intent)
-                return
-            } catch (error: Exception) {
-                lastError = error
-            }
-
-            // Some MX Player builds expose the VIEW intent through the package instead.
-            try {
-                val intent = buildExternalPlayerIntent(video).apply {
                     setPackage(packageName)
                 }
                 startActivity(intent)
@@ -818,29 +844,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // If the playback activity cannot accept this stream, at least open the installed MX Player app.
-        for ((packageName, _) in mxApps) {
-            try {
-                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-                if (launchIntent != null) {
-                    startActivity(launchIntent)
-                    toast("MX Player opened. This website's video link may not support external playback.")
-                    return
-                }
-            } catch (error: Exception) {
-                lastError = error
-            }
+        val detail = if (lastError != null) {
+            "NOVA Browser could not start the MX Player playback screen. Check that MX Player is installed and updated."
+        } else {
+            "MX Player was not found. Install or enable MX Player, then try again."
         }
-
         AlertDialog.Builder(this)
-            .setTitle("MX Player could not be opened")
-            .setMessage(
-                if (lastError != null) {
-                    "NOVA Browser could not start MX Player. Please check that MX Player is installed and try again."
-                } else {
-                    "MX Player was not found on this device. You can choose another installed video player."
-                }
-            )
+            .setTitle("MX Player unavailable")
+            .setMessage(detail)
             .setPositiveButton("Choose another player") { _, _ -> openWithChooser(video) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -861,29 +872,71 @@ class MainActivity : AppCompatActivity() {
             (function() {
               if (window.__novaVideoDetectorInstalled) return;
               window.__novaVideoDetectorInstalled = true;
+
+              function mimeForUrl(url) {
+                if (/\.m3u8(?:$|[?#])/i.test(url)) return "application/x-mpegURL";
+                if (/\.mpd(?:$|[?#])/i.test(url)) return "application/dash+xml";
+                if (/\.webm(?:$|[?#])/i.test(url)) return "video/webm";
+                if (/\.mkv(?:$|[?#])/i.test(url)) return "video/x-matroska";
+                if (/\.(mp4|m4v)(?:$|[?#])/i.test(url)) return "video/mp4";
+                if (/\.mov(?:$|[?#])/i.test(url)) return "video/quicktime";
+                return "video/*";
+              }
+
+              function reportUrl(rawUrl, mime) {
+                try {
+                  if (!rawUrl) return;
+                  var absolute = new URL(rawUrl, document.baseURI).href;
+                  if (!/^https?:\/\//i.test(absolute)) return;
+                  if (!/\.(m3u8|mpd|mp4|m4v|webm|mkv|mov)(?:$|[?#])/i.test(absolute)) return;
+                  if (window.NovaVideoBridge && typeof window.NovaVideoBridge.onVideoFound === "function") {
+                    window.NovaVideoBridge.onVideoFound(absolute, document.title || "Video", mime || mimeForUrl(absolute));
+                  }
+                } catch (error) { }
+              }
+
               function report(video) {
                 try {
                   var source = video.currentSrc || video.src || "";
                   var sourceNode = video.querySelector("source[src]");
-                  if (!source && sourceNode) source = sourceNode.src || sourceNode.getAttribute("src") || "";
+                  if ((!source || source.indexOf("blob:") === 0) && sourceNode) {
+                    source = sourceNode.src || sourceNode.getAttribute("src") || source;
+                  }
                   if (source.indexOf("http://") !== 0 && source.indexOf("https://") !== 0) return;
-                  var type = video.getAttribute("type") || (sourceNode && sourceNode.type) || "video/*";
+                  var type = video.getAttribute("type") || (sourceNode && sourceNode.type) || mimeForUrl(source);
                   if (window.NovaVideoBridge && typeof window.NovaVideoBridge.onVideoFound === "function") {
                     window.NovaVideoBridge.onVideoFound(source, document.title || "Video", type);
                   }
                 } catch (error) { }
               }
+
               function scan() {
                 document.querySelectorAll("video").forEach(function(video) {
                   report(video);
                   if (!video.__novaListeners) {
                     video.__novaListeners = true;
-                    ["play", "loadedmetadata", "canplay"].forEach(function(name) {
+                    ["play", "loadedmetadata", "canplay", "emptied"].forEach(function(name) {
                       video.addEventListener(name, function() { report(video); }, { passive: true });
                     });
                   }
                 });
               }
+
+              // Capture manifest URLs used by JavaScript-based HLS/DASH players.
+              if (window.fetch) {
+                var originalFetch = window.fetch;
+                window.fetch = function(input) {
+                  var raw = typeof input === "string" ? input : (input && input.url);
+                  reportUrl(raw);
+                  return originalFetch.apply(this, arguments);
+                };
+              }
+              var originalOpen = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function(method, url) {
+                reportUrl(url);
+                return originalOpen.apply(this, arguments);
+              };
+
               if (document.documentElement) {
                 new MutationObserver(scan).observe(document.documentElement, {
                   childList: true, subtree: true, attributes: true, attributeFilter: ["src"]
@@ -898,32 +951,106 @@ class MainActivity : AppCompatActivity() {
         web.evaluateJavascript(script, null)
     }
 
+    private fun createDetectedVideo(
+        web: WebView,
+        url: String,
+        title: String,
+        mimeType: String,
+        requestHeaders: Map<String, String>
+    ): DetectedVideo {
+        val pageUrl = requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: web.url.orEmpty()
+        val headers = buildVideoHeaders(
+            url,
+            pageUrl,
+            web.settings.userAgentString.orEmpty(),
+            requestHeaders
+        )
+        return DetectedVideo(url, title, mimeType, pageUrl, headers)
+    }
+
+    private fun buildVideoHeaders(
+        mediaUrl: String,
+        pageUrl: String,
+        userAgent: String,
+        requestHeaders: Map<String, String>
+    ): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        val blocked = setOf(
+            "host", "connection", "content-length", "transfer-encoding",
+            "accept-encoding", "keep-alive", "proxy-authorization", "proxy-connection"
+        )
+        requestHeaders.forEach { (name, value) ->
+            val lower = name.lowercase()
+            if (name.isNotBlank() && value.isNotBlank() &&
+                lower !in blocked && !lower.startsWith("sec-")
+            ) {
+                result[name] = value
+            }
+        }
+
+        if (result.keys.none { it.equals("User-Agent", true) } && userAgent.isNotBlank()) {
+            result["User-Agent"] = userAgent
+        }
+        if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+            if (result.keys.none { it.equals("Referer", true) }) result["Referer"] = pageUrl
+            val pageUri = Uri.parse(pageUrl)
+            if (pageUri.authority != null && result.keys.none { it.equals("Origin", true) }) {
+                result["Origin"] = "${pageUri.scheme}://${pageUri.authority}"
+            }
+        }
+
+        val cookie = try { CookieManager.getInstance().getCookie(mediaUrl) } catch (_: Exception) { null }
+        if (!cookie.isNullOrBlank()) result["Cookie"] = cookie
+        if (result.keys.none { it.equals("Accept", true) }) result["Accept"] = "*/*"
+        return result
+    }
+
+    private fun detectMediaMime(url: String, headers: Map<String, String> = emptyMap()): String? {
+        val uri = try { Uri.parse(url) } catch (_: Exception) { return null }
+        if (uri.scheme != "http" && uri.scheme != "https") return null
+        val path = uri.path?.lowercase().orEmpty()
+        return when {
+            path.endsWith(".m3u8") -> "application/x-mpegURL"
+            path.endsWith(".mpd") -> "application/dash+xml"
+            path.endsWith(".mp4") || path.endsWith(".m4v") -> "video/mp4"
+            path.endsWith(".webm") -> "video/webm"
+            path.endsWith(".mkv") -> "video/x-matroska"
+            path.endsWith(".mov") -> "video/quicktime"
+            path.endsWith(".mp3") -> "audio/mpeg"
+            path.endsWith(".avi") -> "video/x-msvideo"
+            path.endsWith(".flv") -> "video/x-flv"
+            path.endsWith(".3gp") -> "video/3gpp"
+            path.endsWith(".wmv") -> "video/x-ms-wmv"
+            else -> {
+                val accept = headers.entries.firstOrNull { it.key.equals("Accept", true) }?.value.orEmpty()
+                val fetchDest = headers.entries.firstOrNull { it.key.equals("Sec-Fetch-Dest", true) }?.value.orEmpty()
+                when {
+                    accept.contains("video/", true) -> "video/*"
+                    fetchDest.equals("video", true) -> "video/*"
+                    else -> null
+                }
+            }
+        }
+    }
+
     private fun isExternalVideoUrl(url: String, mimeType: String): Boolean {
         if (url.isBlank() || url.length > 4096) return false
         val uri = try { Uri.parse(url) } catch (_: Exception) { return false }
         if (uri.scheme != "http" && uri.scheme != "https") return false
         val mime = mimeType.lowercase()
-        return isDirectVideo(url) || mime.startsWith("video/") || mime.contains("mpegurl") || mime.contains("dash+xml")
+        return detectMediaMime(url) != null ||
+            mime.startsWith("video/") ||
+            mime.contains("mpegurl") ||
+            mime.contains("dash+xml")
     }
 
     private fun guessVideoMime(url: String): String {
-        val path = Uri.parse(url).path?.lowercase().orEmpty()
-        return when {
-            path.endsWith(".m3u8") -> "application/x-mpegURL"
-            path.endsWith(".mpd") -> "application/dash+xml"
-            path.endsWith(".webm") -> "video/webm"
-            path.endsWith(".mkv") -> "video/x-matroska"
-            path.endsWith(".mov") -> "video/quicktime"
-            path.endsWith(".m4v") || path.endsWith(".mp4") -> "video/mp4"
-            path.endsWith(".mp3") -> "audio/mpeg"
-            else -> "video/*"
-        }
+        return detectMediaMime(url) ?: "video/*"
     }
 
-    private fun isDirectVideo(url: String): Boolean {
-        val path = try { Uri.parse(url).path?.lowercase().orEmpty() } catch (_: Exception) { "" }
-        return listOf(".mp4", ".m4v", ".webm", ".mkv", ".mp3", ".m3u8", ".mpd", ".mov").any { path.endsWith(it) }
-    }
+    private fun isDirectVideo(url: String): Boolean = detectMediaMime(url) != null
 
     private fun exitWebFullscreen() {
         fullScreenView ?: return
