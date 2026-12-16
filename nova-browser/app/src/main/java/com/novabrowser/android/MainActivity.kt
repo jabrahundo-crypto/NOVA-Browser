@@ -55,7 +55,15 @@ class MainActivity : AppCompatActivity() {
     private var fullScreenView: View? = null
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
     private var videoActionButton: TextView? = null
-    private var detectedVideo: Triple<String, String, String>? = null
+    private var detectedVideo: DetectedVideo? = null
+
+    private data class DetectedVideo(
+        val url: String,
+        val title: String,
+        val mimeType: String,
+        val referer: String,
+        val userAgent: String
+    )
 
     private val videoPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) openPlayer(uri.toString(), "Local video")
@@ -69,7 +77,13 @@ class MainActivity : AppCompatActivity() {
             if (!isExternalVideoUrl(candidate, mime)) return
             runOnUiThread {
                 if (isFinishing || currentTab()?.webView !== sourceWebView) return@runOnUiThread
-                showVideoAction(candidate, title?.takeIf { it.isNotBlank() } ?: "Video", mime)
+                showVideoAction(
+                    candidate,
+                    title?.takeIf { it.isNotBlank() } ?: "Video",
+                    mime,
+                    sourceWebView.url.orEmpty(),
+                    sourceWebView.settings.userAgentString.orEmpty()
+                )
             }
         }
     }
@@ -302,7 +316,15 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
                 if (isDirectVideo(url)) {
-                    showVideoOptions(url, request.url.lastPathSegment ?: "Video", guessVideoMime(url))
+                    showVideoOptions(
+                        DetectedVideo(
+                            url,
+                            request.url.lastPathSegment ?: "Video",
+                            guessVideoMime(url),
+                            view.url.orEmpty(),
+                            view.settings.userAgentString.orEmpty()
+                        )
+                    )
                     return true
                 }
                 return false
@@ -650,11 +672,12 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_URI, uri).putExtra(PlayerActivity.EXTRA_TITLE, title))
     }
 
-    private fun showVideoAction(url: String, title: String, mimeType: String) {
+    private fun showVideoAction(url: String, title: String, mimeType: String, referer: String, userAgent: String) {
         val existing = detectedVideo
-        if (existing?.first == url && videoActionButton?.parent === contentFrame) return
+        if (existing?.url == url && videoActionButton?.parent === contentFrame) return
         hideVideoAction()
-        detectedVideo = Triple(url, title, mimeType)
+        val video = DetectedVideo(url, title, mimeType, referer, userAgent)
+        detectedVideo = video
         val button = TextView(this).apply {
             text = "▶  Open in MX Player"
             textSize = 13f
@@ -664,7 +687,7 @@ class MainActivity : AppCompatActivity() {
             background = rounded("#65E6C2", 22)
             setPadding(dp(18), dp(12), dp(18), dp(12))
             elevation = dp(8).toFloat()
-            setOnClickListener { showVideoOptions(url, title, mimeType) }
+            setOnClickListener { showVideoOptions(video) }
         }
         val params = FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.END).apply {
             setMargins(0, 0, dp(16), dp(16))
@@ -681,50 +704,92 @@ class MainActivity : AppCompatActivity() {
         detectedVideo = null
     }
 
-    private fun showVideoOptions(url: String, title: String, mimeType: String) {
-        if (!isExternalVideoUrl(url, mimeType)) {
+    private fun showVideoOptions(video: DetectedVideo) {
+        if (!isExternalVideoUrl(video.url, video.mimeType)) {
             toast("This video link cannot be opened in an external player")
             return
         }
         AlertDialog.Builder(this)
             .setTitle("Video detected")
-            .setMessage(title)
+            .setMessage(video.title)
             .setItems(arrayOf("Open in MX Player", "Play in NOVA Player", "Choose another player")) { _, which ->
                 when (which) {
-                    0 -> openInMxPlayer(url, title, mimeType)
-                    1 -> openPlayer(url, title)
-                    2 -> openWithChooser(url, title, mimeType)
+                    0 -> openInMxPlayer(video)
+                    1 -> openPlayer(video.url, video.title)
+                    2 -> openWithChooser(video)
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun openInMxPlayer(url: String, title: String, mimeType: String) {
+    private fun buildExternalPlayerIntent(video: DetectedVideo): Intent {
+        val mime = video.mimeType.takeIf { it.isNotBlank() && it != "video/*" } ?: guessVideoMime(video.url)
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse(url), mimeType.ifBlank { guessVideoMime(url) })
+            .setDataAndType(Uri.parse(video.url), mime)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val mxPackages = listOf("com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro")
-        for (packageName in mxPackages) {
-            try {
-                startActivity(Intent(intent).setPackage(packageName))
-                return
-            } catch (_: ActivityNotFoundException) {
-                // Try the other MX Player edition, then show the Android app chooser.
+            .putExtra("title", video.title)
+            .putExtra("return_result", true)
+
+        // MX Player expects HTTP headers as alternating name/value strings.
+        val headers = mutableListOf<String>()
+        if (video.userAgent.isNotBlank()) {
+            headers += "User-Agent"
+            headers += video.userAgent
+        }
+        if (video.referer.startsWith("http://") || video.referer.startsWith("https://")) {
+            headers += "Referer"
+            headers += video.referer
+            val pageUri = Uri.parse(video.referer)
+            val origin = "${pageUri.scheme}://${pageUri.authority}"
+            if (pageUri.authority != null) {
+                headers += "Origin"
+                headers += origin
             }
         }
-        openWithChooser(url, title, mimeType)
+        val cookie = try { CookieManager.getInstance().getCookie(video.url) } catch (_: Exception) { null }
+        if (!cookie.isNullOrBlank()) {
+            headers += "Cookie"
+            headers += cookie
+        }
+        headers += "Accept"
+        headers += "*/*"
+        if (headers.isNotEmpty()) intent.putExtra("headers", headers.toTypedArray())
+        return intent
     }
 
-    private fun openWithChooser(url: String, title: String, mimeType: String) {
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse(url), mimeType.ifBlank { guessVideoMime(url) })
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun openInMxPlayer(video: DetectedVideo) {
+        val baseIntent = buildExternalPlayerIntent(video)
+        val mxActivities = listOf(
+            "com.mxtech.videoplayer.ad" to "com.mxtech.videoplayer.ad.ActivityScreen",
+            "com.mxtech.videoplayer.pro" to "com.mxtech.videoplayer.ActivityScreen"
+        )
+        for ((packageName, activityName) in mxActivities) {
+            try {
+                startActivity(Intent(baseIntent).setClassName(packageName, activityName))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Fall through to the package-level intent for MX Player variants with a changed activity name.
+            }
+        }
+        for ((packageName, _) in mxActivities) {
+            try {
+                startActivity(Intent(baseIntent).setPackage(packageName))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Try the next MX Player edition.
+            }
+        }
+        openWithChooser(video)
+    }
+
+    private fun openWithChooser(video: DetectedVideo) {
+        val intent = buildExternalPlayerIntent(video)
         try {
             startActivity(Intent.createChooser(intent, "Open video with"))
         } catch (_: ActivityNotFoundException) {
             toast("No compatible external player found. Opening in NOVA Player.")
-            openPlayer(url, title)
+            openPlayer(video.url, video.title)
         }
     }
 
@@ -781,13 +846,14 @@ class MainActivity : AppCompatActivity() {
     private fun guessVideoMime(url: String): String {
         val path = Uri.parse(url).path?.lowercase().orEmpty()
         return when {
-            path.endsWith(".m3u8") -> "application/vnd.apple.mpegurl"
+            path.endsWith(".m3u8") -> "application/x-mpegURL"
             path.endsWith(".mpd") -> "application/dash+xml"
             path.endsWith(".webm") -> "video/webm"
             path.endsWith(".mkv") -> "video/x-matroska"
             path.endsWith(".mov") -> "video/quicktime"
+            path.endsWith(".m4v") || path.endsWith(".mp4") -> "video/mp4"
             path.endsWith(".mp3") -> "audio/mpeg"
-            else -> "video/mp4"
+            else -> "video/*"
         }
     }
 
