@@ -979,7 +979,9 @@ class MainActivity : AppCompatActivity() {
         val result = LinkedHashMap<String, String>()
         val blocked = setOf(
             "host", "connection", "content-length", "transfer-encoding",
-            "accept-encoding", "keep-alive", "proxy-authorization", "proxy-connection"
+            "accept-encoding", "keep-alive", "proxy-authorization", "proxy-connection",
+            // A browser's byte-range request must not be replayed by MX Player as its initial request.
+            "range", "if-range", "if-modified-since", "if-none-match", "cache-control", "pragma"
         )
         requestHeaders.forEach { (name, value) ->
             val lower = name.lowercase()
